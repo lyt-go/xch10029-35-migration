@@ -5,6 +5,7 @@
       <nav class="nav-list">
         <RouterLink to="/" class="nav-item">运营概览</RouterLink>
         <RouterLink to="/risk" class="nav-item">风险仪表板</RouterLink>
+        <RouterLink to="/rain-verification" class="nav-item">降雨核验工作台</RouterLink>
         <RouterLink v-for="item in navItems" :key="item.path" :to="item.path" class="nav-item">
           {{ item.label }}
         </RouterLink>
@@ -30,6 +31,8 @@ const navItems = [
   { label: "应急方案", path: "/emergency_plan" },
   { label: "疏散演练", path: "/evacuation_drill" },
   { label: "预警发布", path: "/early_warning" },
+  { label: "来源迁移单", path: "/warning_migration" },
+  { label: "预警确认", path: "/warning_confirmation" },
   { label: "避让搬迁", path: "/relocate_record" },
   { label: "地质调查", path: "/geology_survey" },
   { label: "专家评审", path: "/expert_review" },

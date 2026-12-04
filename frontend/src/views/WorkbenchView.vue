@@ -60,14 +60,31 @@
             >
               {{ action }}
             </button>
+            <button
+              v-if="meta.key === 'early_warning'"
+              class="link"
+              type="button"
+              :data-testid="`source-${row.id}`"
+              @click="openSource(row)"
+            >
+              来源关系
+            </button>
+            <button
+              v-if="meta.key === 'rainfall_record' && row['迁移单号']"
+              class="link"
+              type="button"
+              :data-testid="`rain-source-${row.id}`"
+              @click="openSource(row)"
+            >
+              原警来源
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
           <td :colspan="meta.fields.length + 2" class="empty-state">
             暂无{{ meta.name }}数据，可先登记{{ meta.entity }}
           </td>
-        </tr>
-      </tbody>
+        </tr>      </tbody>
     </table></div>
 
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
@@ -90,6 +107,13 @@
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
     </footer>
+
+    <WarningSourcePanel
+      v-if="showSource && sourceWarningNo"
+      :warning-no="sourceWarningNo"
+      @close="showSource = false"
+      @changed="reload"
+    />
   </section>
 </template>
 
@@ -104,6 +128,7 @@ import {
   runAction as applyAction,
 } from '@/api/backend-service'
 import type { EntryRow } from '@/data/types'
+import WarningSourcePanel from '@/views/WarningSourcePanel.vue'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -113,6 +138,21 @@ const errorMessage = ref('')
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
+const showSource = ref(false)
+const sourceWarningNo = ref('')
+
+function openSource(row: EntryRow) {
+  if (meta.key === 'early_warning') {
+    sourceWarningNo.value = String(row['原警号'] || row['预警编号'] || '')
+  } else {
+    sourceWarningNo.value = String(row['原警号'] || '')
+  }
+  if (!sourceWarningNo.value) {
+    errorMessage.value = '这条记录没有可回查的原警来源'
+    return
+  }
+  showSource.value = true
+}
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
 const stats = computed(() => [
@@ -144,8 +184,7 @@ async function exportRows() {
   }
 }
 
-function openCreate() {
-  createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
+function openCreate() {  createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
   errorMessage.value = ''
   showCreate.value = true
 }

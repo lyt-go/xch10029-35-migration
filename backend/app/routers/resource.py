@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
-from app.services import service_for
+from app.services import service_for, warning_source
 from app.store import store
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
@@ -215,6 +215,158 @@ def warning_to_drill_to_education() -> dict[str, Any]:
 
 
 # ═══════════════════════════════════════════════════════════════
+# 预警来源版本迁移端点（同样必须在 /{module} 之前定义）
+# ═══════════════════════════════════════════════════════════════
+
+def _warning_or_404(warning_no: str) -> dict[str, Any]:
+    warning = warning_source.find_warning_by_number(warning_no)
+    if warning is None:
+        raise HTTPException(status_code=404, detail=f"预警编号 {warning_no} 不存在")
+    return warning
+
+
+def _warning_by_entry(entry_id: Any) -> dict[str, Any]:
+    if isinstance(entry_id, int):
+        row = store.find("early_warning", entry_id)
+        if row is not None:
+            return row
+    warning = warning_source.find_warning_by_number(str(entry_id))
+    if warning is None:
+        raise HTTPException(status_code=404, detail=f"预警 {entry_id} 不存在")
+    return warning
+
+
+@router.get("/warning-source/{warning_no}")
+def warning_source_history(warning_no: str) -> dict[str, Any]:
+    """旧预警详情页回查：旧警次、来源字段、来源版本和核验结论一起返回。"""
+    return warning_source.source_history(_warning_or_404(warning_no))
+
+
+@router.get("/warning-source/{warning_no}/records")
+def warning_source_records(warning_no: str) -> dict[str, Any]:
+    """通过来源关系读到的同一条既有数据，详情页和降雨核验台共用。"""
+    history = warning_source.source_history(_warning_or_404(warning_no))
+    return {
+        "预警编号": history["预警编号"],
+        "来源记录": history["来源记录"],
+        "原发来源编号": history["原发来源编号"],
+        "来源版本": history["来源版本"],
+        "迁移单": history["迁移单"],
+    }
+
+
+@router.post("/warning-source/{warning_no}/confirm")
+def warning_confirm(warning_no: str, payload: EntryPayload) -> ActionResult:
+    """确认发布：切换期间重复投递只落一份有效结果，暂停/回切后可按原警号续办。"""
+    warning = _warning_or_404(warning_no)
+    values = payload.values or {}
+    entry, message = warning_source.confirm_warning(
+        int(warning["id"]),
+        source_no=values.get("来源编号"),
+        source_version=values.get("来源版本"),
+    )
+    return ActionResult(ok=entry is not None, message=message, entry=entry)
+
+
+@router.get("/warning-source/{warning_no}/confirmations")
+def warning_confirmations(warning_no: str) -> dict[str, Any]:
+    warning = _warning_or_404(warning_no)
+    history = warning_source.source_history(warning)
+    return {
+        "预警编号": history["预警编号"],
+        "有效确认": history["确认"],
+        "可继续办理": history["可继续办理"],
+        "提示": history["提示"],
+    }
+
+
+@router.post("/warning-source/{warning_no}/versions")
+def warning_version_draft(warning_no: str, payload: EntryPayload) -> ActionResult:
+    """新草稿提交：作为同一警号的新来源版本追加，对不到原站就落待核。"""
+    warning = _warning_or_404(warning_no)
+    with store.edit("early_warning"):
+        current = store.find("early_warning", warning["id"])
+        entry = warning_source.attach_draft(current, payload.values or {})
+    return ActionResult(ok=True, message="草稿已登记为新的来源版本", entry=entry)
+
+
+@router.get("/warning-migration/board")
+def warning_migration_board() -> dict[str, Any]:
+    """降雨核验工作台：逐张迁移单对照原发与补报，显示实际采用哪一次。"""
+    return warning_source.verification_board()
+
+
+@router.post("/warning-migration/{ticket_no}/verify")
+def warning_migration_verify(ticket_no: str, payload: EntryPayload) -> ActionResult:
+    """降雨记录接到原警来源迁移单：按原站小时核验并回写关系。"""
+    values = payload.values or {}
+    rainfall_id = values.get("记录ID", values.get("rainfall_id"))
+    ticket, verification, message = warning_source.link_rainfall_to_ticket(
+        ticket_no, rainfall_id, values
+    )
+    ok = ticket is not None
+    return ActionResult(
+        ok=ok,
+        message=message,
+        entry={
+            "迁移单": ticket,
+            "核验": verification,
+        } if ok else None,
+    )
+
+
+@router.post("/warning-migration/{ticket_no}/supplement")
+def warning_migration_supplement(ticket_no: str, payload: EntryPayload) -> ActionResult:
+    """降雨台按迁移单补报 RN：核验落点，原发采用项保持不变。"""
+    return warning_migration_verify(ticket_no, payload)
+
+
+@router.get("/warning-migration/{ticket_no}/segments")
+def warning_migration_segments(ticket_no: str) -> dict[str, Any]:
+    ticket = warning_source.find_ticket(ticket_no)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail=f"迁移单 {ticket_no} 不存在")
+    warning = warning_source.find_warning_by_number(str(ticket.get("原警号", "") or ""))
+    verification = warning_source.verify_source(
+        warning_source.ticket_for_warning(warning) or ticket, warning
+    )
+    return {
+        "迁移单号": ticket.get("迁移单号"),
+        "迁移状态": ticket.get("status"),
+        "原警号": ticket.get("原警号"),
+        "来源核验状态": verification["来源核验状态"],
+        "已核雨段": verification["已核雨段"],
+        "原发来源": verification["原发来源"],
+        "补报来源": verification["补报来源"],
+        "候选": verification["候选"],
+        "可继续办理": verification["可继续办理"],
+        "提示": verification["提示"],
+    }
+
+
+@router.post("/warning-confirmation/{entry_id}/actions")
+def warning_confirmation_action(entry_id: int, payload: ActionPayload) -> ActionResult:
+    """确认单的受理/撤回；撤回只影响当前这一份，不代表可以另开一份有效结果。"""
+    entry = store.find("warning_confirmation", entry_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"预警确认 {entry_id} 不存在")
+    if payload.action.strip() == "撤回确认":
+        with store.edit("warning_confirmation"):
+            entry = store.find("warning_confirmation", entry_id)
+            entry["status"] = "已撤回"
+            entry["有效"] = False
+            entry["pending"] = False
+        return ActionResult(ok=True, message="确认已撤回", entry=entry)
+    return ActionResult(ok=True, message="预警确认已在受理状态", entry=entry)
+
+
+@router.get("/early-warning/{warning_no}/history")
+def early_warning_history(warning_no: str) -> dict[str, Any]:
+    """旧预警详情页：别名端点，便于前端直接按警号取来源关系。"""
+    return warning_source.source_history(_warning_or_404(warning_no))
+
+
+# ═══════════════════════════════════════════════════════════════
 # 通用 CRUD 端点（动态 /{module} 路由）
 # ═══════════════════════════════════════════════════════════════
 
@@ -292,4 +444,4 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
     entry, message = service.run_action(entry_id, payload.action.strip())
-    return ActionResult(ok is not None, message=message, entry=entry)
+    return ActionResult(ok=entry is not None, message=message, entry=entry)
